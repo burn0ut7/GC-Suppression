@@ -197,11 +197,34 @@ class GC_SuppressionSystem : GameSystem
 		
 		if (m_aProjectiles.IsEmpty() && m_fSuppression == 0)
 			return;
+
+		// Spectator state can arrive before the controlled entity changes.
+		if (IsLobbySpectator())
+		{
+			SetEnabled(m_bIsEnabled);
+			return;
+		}
 		
 		UpdateProjectiles();
 		UpdateSuppression();
 	}
 
+	//------------------------------------------------------------------------------------------------
+	protected bool IsLobbySpectator()
+	{
+#ifdef LOBBY2
+		GC_LobbyPlayerController controller = GC_LobbyPlayerController.Cast(GetGame().GetPlayerController());
+		if (controller && GC_LobbyGameMode.GetGameMode())
+		{
+			IEntity body = controller.GetControlledEntity();
+			return controller.GetLobbyPlayerState() == GC_ELobbyPlayerState.SPECTATOR
+				|| (body && body.FindComponent(GC_LobbySpectatorBodyComponent));
+		}
+#endif
+		return false;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	protected void UpdateProjectiles()
 	{
 		SCR_ChimeraCharacter player = SCR_ChimeraCharacter.Cast(GetGame().GetPlayerController().GetControlledEntity());
@@ -498,7 +521,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleExplosion(IEntity source, vector transform[3], IEntity explosion, float multiplier)
 	{
-		if (!explosion)
+		if (!explosion || IsLobbySpectator())
 			return;
 	
 		float impulse = GetExplosiveImpulse(explosion);
@@ -579,7 +602,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleBulletImpact(IEntity bullet, vector transform[3], float multiplier, float distance, float speed)
 	{
-		if (!m_bIsEnabled)
+		if (!m_bIsEnabled || IsLobbySpectator())
 			return;
 		
 		SCR_ChimeraCharacter player = SCR_ChimeraCharacter.Cast(GetGame().GetPlayerController().GetControlledEntity());
@@ -606,7 +629,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void RegisterProjectile(IEntity projectile)
 	{
-		if (!m_bIsEnabled)
+		if (!m_bIsEnabled || IsLobbySpectator())
 			return;
 		
 		IEntity player = GetGame().GetPlayerController().GetControlledEntity();
