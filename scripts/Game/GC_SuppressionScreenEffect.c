@@ -170,10 +170,6 @@ class GC_SuppressionScreenEffect : SCR_BaseScreenEffect
 	
 	override void SetEnabled(bool isEnabled)
 	{
-		s_bEnableRadialBlur = isEnabled;
-		s_bEnableColorEffect = isEnabled;
-		s_bEnableChromAberEffect = isEnabled;
-		
 		m_bIsEnabled = isEnabled;
 		
 		ClearEffects();
@@ -181,7 +177,11 @@ class GC_SuppressionScreenEffect : SCR_BaseScreenEffect
 	
 	override void ClearEffects()
 	{
-		if(m_wVignette)
+		s_bEnableRadialBlur = false;
+		s_bEnableColorEffect = false;
+		s_bEnableChromAberEffect = false;
+
+		if (m_wVignette)
 			m_wVignette.SetMaskProgress(0);
 		
 		s_fBlurriness = 0;
