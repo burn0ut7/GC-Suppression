@@ -1,3 +1,13 @@
+//! The shared camera manager also runs shakes from unrelated systems.
+class GC_SuppressionShake : SCR_NoisyCameraShakeProgress
+{
+	void Stop()
+	{
+		m_bIsRunning = false;
+		Clear();
+	}
+}
+
 class GC_SuppressionSystem : GameSystem
 {
 	// General
@@ -156,6 +166,9 @@ class GC_SuppressionSystem : GameSystem
 	protected int m_iLastSuppressionMs = 0;
 	
 	protected bool m_bIsEnabled = true;
+	protected SCR_PlayerController m_Player;
+	protected SCR_CharacterControllerComponent m_Life;
+	protected ref array<GC_SuppressionShake> m_aShakes = {};
 	
 	static GC_SuppressionSystem GetInstance()
 	{
@@ -165,22 +178,64 @@ class GC_SuppressionSystem : GameSystem
 		return GC_SuppressionSystem.Cast(world.FindSystem(GC_SuppressionSystem));
 	}
 
-	override void OnInit()
+	//------------------------------------------------------------------------------------------------
+	protected void BindPlayer(SCR_PlayerController player)
 	{
-		super.OnInit();
-		
-		SCR_PlayerController pc = SCR_PlayerController.Cast(GetGame().GetPlayerController());
-		if (!pc)
-			return;
+		if (m_Player)
+			m_Player.m_OnControlledEntityChanged.Remove(OnControlledEntityChanged);
 
-		pc.m_OnControlledEntityChanged.Insert(OnControlledEntityChanged);
+		m_Player = player;
+		IEntity body;
+		if (player)
+		{
+			player.m_OnControlledEntityChanged.Insert(OnControlledEntityChanged);
+			body = player.GetControlledEntity();
+		}
+
+		OnControlledEntityChanged(null, body);
 	}
 
+	//------------------------------------------------------------------------------------------------
+	override protected void OnCleanup()
+	{
+		BindPlayer(null);
+		super.OnCleanup();
+	}
+
+	//------------------------------------------------------------------------------------------------
 	void OnControlledEntityChanged(IEntity from, IEntity to)
 	{
-		SetEnabled(true);
+		if (m_Life)
+			m_Life.m_OnLifeStateChanged.Remove(OnLifeChanged);
+
+		m_Life = null;
+		if (to)
+			m_Life = SCR_CharacterControllerComponent.Cast(to.FindComponent(SCR_CharacterControllerComponent));
+		if (m_Life)
+			m_Life.m_OnLifeStateChanged.Insert(OnLifeChanged);
+
+		ResetSuppression();
 	}
 
+	//------------------------------------------------------------------------------------------------
+	protected void OnLifeChanged(ECharacterLifeState previous, ECharacterLifeState current, bool isJIP, SCR_CharacterControllerComponent controller)
+	{
+		if (controller == m_Life && (current == ECharacterLifeState.DEAD || previous == ECharacterLifeState.DEAD))
+			ResetSuppression();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected bool CanReceiveSuppression()
+	{
+		if (!m_Life || m_Life.IsDead() || !IsSuppressionEnabled())
+			return false;
+
+		// Free cameras may retain possession of the previous character.
+		CameraManager cameras = GetGame().GetCameraManager();
+		return !cameras || !SCR_ManualCamera.Cast(cameras.CurrentCamera());
+	}
+
+	//------------------------------------------------------------------------------------------------
 	override static void InitInfo(WorldSystemInfo outInfo)
 	{
 		super.InitInfo(outInfo);
@@ -195,13 +250,31 @@ class GC_SuppressionSystem : GameSystem
 	{
 		super.OnUpdate(point);
 		
-		if (m_aProjectiles.IsEmpty() && m_fSuppression == 0)
+		// The local controller may arrive after system initialization or be replaced.
+		SCR_PlayerController player = SCR_PlayerController.Cast(GetGame().GetPlayerController());
+		if (player != m_Player)
+			BindPlayer(player);
+
+		for (int i = m_aShakes.Count() - 1; i >= 0; i--)
+		{
+			if (!m_aShakes[i] || m_aShakes[i].IsFinished())
+				m_aShakes.Remove(i);
+		}
+
+		if (m_aProjectiles.IsEmpty() && m_fSuppression == 0 && m_aShakes.IsEmpty())
 			return;
-		
+
+		if (!CanReceiveSuppression())
+		{
+			ResetSuppression();
+			return;
+		}
+
 		UpdateProjectiles();
 		UpdateSuppression();
 	}
 
+	//------------------------------------------------------------------------------------------------
 	protected void UpdateProjectiles()
 	{
 		SCR_ChimeraCharacter player = SCR_ChimeraCharacter.Cast(GetGame().GetPlayerController().GetControlledEntity());
@@ -466,7 +539,13 @@ class GC_SuppressionSystem : GameSystem
 		if (magnitude <= 0)
 			return;
 		
-		SCR_CameraShakeManagerComponent.AddCameraShake(magnitude, magnitude, inTime, sustainTime, outTime);
+		if (m_aShakes.Count() >= SCR_CameraShakeManagerComponent.CAMERA_SHAKE_INSTANCES)
+			return;
+
+		GC_SuppressionShake shake = new GC_SuppressionShake();
+		shake.SetParams(magnitude, magnitude, inTime, sustainTime, outTime);
+		SCR_CameraShakeManagerComponent.AddCameraShake(shake);
+		m_aShakes.Insert(shake);
 	}
 	
 	protected float ExplosionScreenShake(float impulse)
@@ -498,7 +577,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleExplosion(IEntity source, vector transform[3], IEntity explosion, float multiplier)
 	{
-		if (!explosion)
+		if (!explosion || !CanReceiveSuppression())
 			return;
 	
 		float impulse = GetExplosiveImpulse(explosion);
@@ -579,7 +658,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleBulletImpact(IEntity bullet, vector transform[3], float multiplier, float distance, float speed)
 	{
-		if (!m_bIsEnabled)
+		if (!CanReceiveSuppression())
 			return;
 		
 		SCR_ChimeraCharacter player = SCR_ChimeraCharacter.Cast(GetGame().GetPlayerController().GetControlledEntity());
@@ -606,7 +685,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void RegisterProjectile(IEntity projectile)
 	{
-		if (!m_bIsEnabled)
+		if (!CanReceiveSuppression())
 			return;
 		
 		IEntity player = GetGame().GetPlayerController().GetControlledEntity();
@@ -854,26 +933,46 @@ class GC_SuppressionSystem : GameSystem
 		return m_fMinRange;
 	}
 	
+	//------------------------------------------------------------------------------------------------
+	//! Consumers can restrict eligibility without overwriting the local enable switch.
+	bool IsSuppressionEnabled()
+	{
+		return m_bIsEnabled;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	void SetEnabled(bool isEnabled)
 	{
+		if (m_bIsEnabled == isEnabled)
+			return;
+
+		m_bIsEnabled = isEnabled;
+		ResetSuppression();
+	}
+
+	//------------------------------------------------------------------------------------------------
+	protected void ResetSuppression()
+	{
+		m_fSuppression = 0;
+		m_iLastUpdateMs = System.GetTickCount();
+		m_iLastSuppressionMs = 0;
+		m_aProjectiles.Clear();
+		foreach (GC_SuppressionShake shake : m_aShakes)
+		{
+			if (shake)
+				shake.Stop();
+		}
+		m_aShakes.Clear();
 
 		SCR_ScreenEffectsManager sem = SCR_ScreenEffectsManager.GetScreenEffectsDisplay();
-		if (sem)
-		{
-			GC_SuppressionScreenEffect sse = GC_SuppressionScreenEffect.Cast(sem.GetEffect(GC_SuppressionScreenEffect));
-			if (sse)
-			{
-				sse.SetEnabled(isEnabled);
-				sse.ClearEffects();
-			}
-		}
+		if (!sem)
+			return;
 
-		m_fSuppression = 0;
-		m_aProjectiles.Clear();
-		
-		m_bIsEnabled = isEnabled;
+		GC_SuppressionScreenEffect effect = GC_SuppressionScreenEffect.Cast(sem.GetEffect(GC_SuppressionScreenEffect));
+		if (effect)
+			effect.SetEnabled(m_bIsEnabled);
 	}
-	
+
 	//! Debug shapes, remove later
 	/*
 	protected ref array<ref Shape> m_shapes = {};
