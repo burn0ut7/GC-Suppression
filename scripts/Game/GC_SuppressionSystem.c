@@ -178,7 +178,7 @@ class GC_SuppressionSystem : GameSystem
 
 	void OnControlledEntityChanged(IEntity from, IEntity to)
 	{
-		SetEnabled(true);
+		ResetSuppression();
 	}
 
 	override static void InitInfo(WorldSystemInfo outInfo)
@@ -198,30 +198,14 @@ class GC_SuppressionSystem : GameSystem
 		if (m_aProjectiles.IsEmpty() && m_fSuppression == 0)
 			return;
 
-		// Spectator state can arrive before the controlled entity changes.
-		if (IsLobbySpectator())
+		if (!IsSuppressionEnabled())
 		{
-			SetEnabled(m_bIsEnabled);
+			ResetSuppression();
 			return;
 		}
-		
+
 		UpdateProjectiles();
 		UpdateSuppression();
-	}
-
-	//------------------------------------------------------------------------------------------------
-	protected bool IsLobbySpectator()
-	{
-#ifdef LOBBY2
-		GC_LobbyPlayerController controller = GC_LobbyPlayerController.Cast(GetGame().GetPlayerController());
-		if (controller && GC_LobbyGameMode.GetGameMode())
-		{
-			IEntity body = controller.GetControlledEntity();
-			return controller.GetLobbyPlayerState() == GC_ELobbyPlayerState.SPECTATOR
-				|| (body && body.FindComponent(GC_LobbySpectatorBodyComponent));
-		}
-#endif
-		return false;
 	}
 
 	//------------------------------------------------------------------------------------------------
@@ -521,7 +505,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleExplosion(IEntity source, vector transform[3], IEntity explosion, float multiplier)
 	{
-		if (!explosion || IsLobbySpectator())
+		if (!explosion || !IsSuppressionEnabled())
 			return;
 	
 		float impulse = GetExplosiveImpulse(explosion);
@@ -602,7 +586,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void HandleBulletImpact(IEntity bullet, vector transform[3], float multiplier, float distance, float speed)
 	{
-		if (!m_bIsEnabled || IsLobbySpectator())
+		if (!IsSuppressionEnabled())
 			return;
 		
 		SCR_ChimeraCharacter player = SCR_ChimeraCharacter.Cast(GetGame().GetPlayerController().GetControlledEntity());
@@ -629,7 +613,7 @@ class GC_SuppressionSystem : GameSystem
 	
 	void RegisterProjectile(IEntity projectile)
 	{
-		if (!m_bIsEnabled || IsLobbySpectator())
+		if (!IsSuppressionEnabled())
 			return;
 		
 		IEntity player = GetGame().GetPlayerController().GetControlledEntity();
@@ -877,26 +861,38 @@ class GC_SuppressionSystem : GameSystem
 		return m_fMinRange;
 	}
 	
+	//------------------------------------------------------------------------------------------------
+	//! Consumers can restrict eligibility without overwriting the local enable switch.
+	bool IsSuppressionEnabled()
+	{
+		return m_bIsEnabled;
+	}
+
+	//------------------------------------------------------------------------------------------------
 	void SetEnabled(bool isEnabled)
 	{
+		if (m_bIsEnabled == isEnabled)
+			return;
 
-		SCR_ScreenEffectsManager sem = SCR_ScreenEffectsManager.GetScreenEffectsDisplay();
-		if (sem)
-		{
-			GC_SuppressionScreenEffect sse = GC_SuppressionScreenEffect.Cast(sem.GetEffect(GC_SuppressionScreenEffect));
-			if (sse)
-			{
-				sse.SetEnabled(isEnabled);
-				sse.ClearEffects();
-			}
-		}
+		m_bIsEnabled = isEnabled;
+		ResetSuppression();
+	}
 
+	//------------------------------------------------------------------------------------------------
+	protected void ResetSuppression()
+	{
 		m_fSuppression = 0;
 		m_aProjectiles.Clear();
-		
-		m_bIsEnabled = isEnabled;
+
+		SCR_ScreenEffectsManager sem = SCR_ScreenEffectsManager.GetScreenEffectsDisplay();
+		if (!sem)
+			return;
+
+		GC_SuppressionScreenEffect effect = GC_SuppressionScreenEffect.Cast(sem.GetEffect(GC_SuppressionScreenEffect));
+		if (effect)
+			effect.SetEnabled(m_bIsEnabled);
 	}
-	
+
 	//! Debug shapes, remove later
 	/*
 	protected ref array<ref Shape> m_shapes = {};

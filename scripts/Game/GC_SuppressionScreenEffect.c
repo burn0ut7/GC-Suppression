@@ -176,7 +176,6 @@ class GC_SuppressionScreenEffect : SCR_BaseScreenEffect
 		
 		m_bIsEnabled = isEnabled;
 		
-		ClearFlinch();
 		ClearEffects();
 	}
 	
@@ -193,6 +192,11 @@ class GC_SuppressionScreenEffect : SCR_BaseScreenEffect
 		
 		s_fChromAber = 0;
 		
-		ClearFlinch();
+		GetGame().GetCallqueue().Remove(ClearFlinch);
+		if (m_wFlinch)
+		{
+			AnimateWidget.StopAllAnimations(m_wFlinch);
+			m_wFlinch.SetMaskProgress(0);
+		}
 	}
 }
